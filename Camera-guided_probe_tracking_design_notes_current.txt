@@ -1,0 +1,501 @@
+Camera-guided probe tracking: design notes
+
+Background
+
+This revives an unfinished university research project (the old code is the arucoVersionStereotaxic repo, 2017, Python 2, Mightex USB cameras, ArUco marker boards). The old cameras are no longer available, so this is a fresh build on new hardware. The old code is a reference, not a base: its calibration values looked broken, rotation is applied twice in pipeline.py, and it only handled two cameras.
+
+Goal
+
+A research proof of concept showing that computer vision plus robotics can position a probe to a target defined in an MRI, as a step toward deep brain procedures. Scope for now: phantoms and models only. Anything involving living subjects would need ethics approval and clinical oversight.
+
+Targets
+
+- Accuracy under 1 mm overall. Cameras and markers should aim for about 0.25 mm, leaving room for registration error, which usually dominates.
+- The skull is held in a fixed position by the bolted head frame, so it is registered to the MRI once and treated as a fixed frame. Only the probe is tracked.
+- Up to 8 cameras around the workspace, for fewer blocked markers and lower noise.
+- Number of cameras is detected at startup, not fixed in code.
+- Scope: a research proof of concept on phantoms and models only, with no living subjects.
+
+Probe sensing overview
+
+- Cameras give the precise absolute position of the probe, using markers on it.
+- An inertial sensor (six axes) on the probe fills gaps between frames, catches fast motion and covers brief occlusion. It drifts, so it cannot hold position alone.
+- Fuse the two, for example with a Kalman filter.
+- A laser distance sensor aimed along the insertion line gives an independent measure of insertion depth, which is the most critical number. Laser triangulation, with several lasers at known positions measuring distance to the probe body, is a later upgrade that would cross-check the cameras in full 3D. Radio signal strength was considered and dropped, since it is only good to tens of centimeters.
+
+Architecture
+
+- Thin camera layer: the rest of the system only asks for a synchronized set of frames plus each camera’s ID. One small driver per camera type, so hardware can be swapped for high-end models later by writing one driver.
+- Settings, not hard-coded numbers, for resolution, frame rate and sync method.
+- Calibration stored per camera ID, in real units.
+
+Hardware (initial, fixed budget)
+
+- Mid-range global-shutter industrial cameras, USB3 or PoE, about 5 megapixels, fixed lenses.
+- Must have a hardware trigger input so all cameras can expose at the same instant. Avoid ordinary webcams.
+
+Build order and roadmap
+
+1. Multi-camera calibration: discover cameras at startup, load per-camera lens calibration by serial number, solve all cameras into one shared frame with bundle adjustment, and report reprojection error per camera. Details are under the startup phase.
+2. Startup checks and table monitoring: rig check, locating the table, and the background watch that freezes motion if the table moves.
+3. Registration: skull markers matched between the MRI and the cameras, with orientation check and target error reporting.
+4. Probe tracking and fusion: probe pose from camera markers, fused with the inertial sensor and the laser depth sensor, then closed-loop insertion on a phantom head.
+
+Startup phase and calibration
+
+After cameras are found, startup runs a mandatory check and will not start tracking until it passes.
+
+Setup assumptions
+
+- The cameras are one rigid rig. Their positions relative to each other are calibrated once and stored.
+- The precision table is not fixed in place. It can sit anywhere in the workspace and is located afresh at every startup.
+- Calibration targets are mounted on the table. Each is a unique board or marker cluster with its own ID.
+- Target positions on the table are held in a config file, so rough tape-measure values can be replaced later with exact values from the table’s hole grid. One target is the origin and the others are described from it.
+
+Startup steps
+
+1. Rig check: compare what the cameras see now with the stored camera-to-camera relationships. If a camera has moved or been bumped, name it and stop.
+2. Find the table: each camera solves its own pose from the targets it can see, giving all cameras one shared frame and the table’s position in the rig frame.
+3. Cross-check: every camera must see at least a minimum number of targets, for example three. Cameras that share a target must agree on its position within tolerance.
+4. Gate: if a camera sees too few targets or its error is over the limit, report which camera and why, and do not continue.
+
+Target visibility rules
+
+- Cameras do not all have to see every target. Each camera uses the targets it can see and is verified against neighboring cameras that share some of them.
+- The cameras must stay linked through shared targets. Every camera has to connect to the rest of the rig through a few common targets, so no camera can drift in its own frame unchecked.
+- Targets should face the middle of the workspace, or be multi-sided blocks, so each is seen at a good angle. A flat board seen edge-on is useless.
+
+Recalibration on command
+
+A separate cleanup function runs only when the operator asks for it, for example after a camera has been moved or replaced.
+
+- It recalculates the camera-to-camera relationships with a full joint optimization (bundle adjustment) across all cameras.
+- It reports reprojection error per camera, in pixels and millimeters.
+- It saves the new relationships, replacing the stored ones.
+- This is a rare maintenance step. Normal startup only checks the stored calibration.
+
+Risks
+
+- The rig must be truly rigid. Flex or temperature drift breaks the stored relationships, which is why the startup check matters.
+- Accuracy of the final test depends on how well the target positions on the precision table are known.
+
+Background table monitoring
+
+After startup, a background process keeps checking that the table has not moved, and nothing changes without the surgeon’s knowledge.
+
+What it does
+
+- Every frame, or every few frames, it re-measures the table pose from the visible targets and compares it with the stored pose.
+- A difference under a small threshold, for example 0.1 mm, is treated as noise and ignored.
+- A clear shift freezes all robot motion at once.
+- The surgeon is shown what changed and by how much, and nothing resumes on its own.
+
+Surgeon decision
+
+- Accept the new table position, and the system updates the stored pose and continues.
+- Abort and recheck, and the system returns to the startup checks.
+- The system never follows the table silently, because silent correction could hide a real problem.
+
+Logging and drift warning
+
+- Every event is logged with a timestamp, the size of the shift and the surgeon’s decision.
+- Slow drift that stays under the threshold but keeps growing in one direction raises a warning, since creep is easy to miss.
+
+Design principle
+
+No change to the coordinate frame and no robot motion happens without the surgeon knowing and confirming.
+
+Head frame assumption
+
+The design assumes a stereotactic head frame bolted to the skull, modeled on the Leksell frame used for deep brain stimulation.
+
+- The Leksell Vantage system uses a center-of-arc principle with an arc radius of 190 mm. The target is placed at the arc center, and instruments can then approach at any trajectory angle and still aim at the target.
+- Surgeons set coordinates on the frame and two arc angles, taken from the MRI plan.
+- In this design the frame is the fixed reference with its own coordinate system, the target sits at the arc center, and the probe pivots about that point. The 45 to 60 degree entry angle is one of the arc settings.
+- The arc is a known rigid shape, so calibration markers can be mounted on the frame, letting it serve as the registration reference between the MRI and the camera rig.
+
+Sources
+
+- FDA 510(k) summary for the Leksell Vantage system, for the 190 mm arc radius and center-of-arc principle.
+
+Skull registration markers
+
+Fiducial markers on the skull tie the MRI scan to the camera frame. The same physical markers appear in both, so matching them registers the two.
+
+Placement
+
+- Markers sit along the perimeter of the skull, and along lines running front to back and side to side over the top, to cover the head broadly.
+- Skin-mounted stickers are the first choice. Bone-pinned markers are the fallback if stickers prove too inaccurate.
+- Bone pinning is invasive, so it stays on phantoms until ethics approval and clinical oversight are in place.
+
+Marker design
+
+- A flat disc about 0.5 cm across.
+- The top face carries a simple high-contrast camera pattern, such as a single dot or a tiny ArUco-style square. A full QR code has too much detail at this size.
+- Beneath it sits a small MRI-visible object, for example a contrast-filled sphere.
+- The center of the camera pattern and the center of the MRI object must line up. The disc is precisely machined, and any remaining offset is measured and stored.
+- The bone-pinned version attaches like a thumbtack. The sticker version uses the same disc on an adhesive base.
+
+Handling skin movement
+
+- Skin stickers can shift between the scan and the surgery, and that error goes straight into registration accuracy.
+- With many markers, positions are compared against each other. A marker that has moved shows up as an outlier and is dropped.
+- Markers on the bolted head frame give a rigid reference to check the skin markers against.
+- Registration error is reported to the surgeon before any motion is allowed.
+
+MRI to camera registration
+
+Registration finds one transform, a rotation and a shift, that maps MRI space onto camera space using the skull markers seen in both.
+
+Steps
+
+1. Find each marker center in the MRI by fitting a sphere to its bright blob.
+2. Find the same marker centers in the camera frame by triangulating from all cameras that see them.
+3. Match the two point sets by pattern alone. Markers carry no IDs, so the software compares the distances between markers, which do not change between the two spaces, tries small groups of markers, and keeps the pairing with the lowest error.
+4. Solve the transform with a least-squares fit over the matched pairs.
+5. Check orientation, then place the MRI in the camera frame automatically, with no manual alignment.
+
+Matching safeguards
+
+- Markers are placed deliberately uneven. A perfectly even ring can fit several ways equally well, and the wrong match could be chosen.
+- The system refuses to proceed if the best match is not clearly better than the second best, and tells the surgeon why.
+
+Orientation check
+
+- The system checks the direction of the skull in the MRI against the camera view, for example front and back, left and right.
+- It rejects a flipped or mirrored result, which is the worst kind of mistake because the error can look small.
+- Only after this check passes is the MRI placed in the camera frame.
+
+Error reporting
+
+- Fiducial registration error is the distance each marker lands from its match. It is reported, but it can mislead.
+- Target registration error, how far off the actual brain target would be, is the number that matters and is the one shown to the surgeon.
+- No robot motion is allowed until the surgeon has seen the errors and confirmed.
+
+Probe tracking by computer vision
+
+The cameras solve the probe’s six-degree pose (position and orientation) at every frame from markers on the probe body, then extend that pose to the tip.
+
+Probe design assumptions
+
+- The body is a rigid block about 5 inches long and 1 inch square.
+- It attaches to a motorized section through a 4 to 6 point mounting surface, which keeps the joint rigid.
+- A probe about 6 inches long extends from the 1 inch face nearest the patient.
+- The probe enters at an angle of about 45 to 60 degrees, depending on the patient and the settings.
+
+Marker layout
+
+- Marker sets sit at both ends of the block, giving a long baseline that stabilizes orientation.
+- Markers go on several faces so some faces always point at some cameras. Each marker is about half an inch across, so camera resolution matters.
+- Front markers sit on the side faces, not the patient-side face, so the probe does not block camera views of them.
+- Poses from all cameras are combined into one, with good views weighted above grazing ones.
+
+Tip calibration
+
+- Orientation error is multiplied by the distance to the tip, so the tip offset needs its own pivot calibration.
+- Pivot calibration is repeated each time the probe is mounted and kept as a startup check, since the probe can flex slightly.
+
+Data fusion
+
+The fusion layer reduces everything the cameras and the inertial sensor report to one probe pose per frame, expressed in the MRI frame so it can be compared with the target.
+
+Camera fusion
+
+- Each camera that sees a probe marker gives its own pose estimate.
+- Estimates are merged with a weighted combination. A camera viewing a marker face-on counts for more than one at a grazing angle, and a camera with a large reprojection error counts for less.
+- Outlier estimates are discarded.
+- A pose is trusted only if enough cameras agree within tolerance. Otherwise the frame is marked untrusted.
+
+Inertial fusion
+
+- A Kalman filter keeps a running estimate of the probe pose.
+- The inertial sensor predicts motion between camera frames, and the camera pose corrects the sensor’s drift.
+- If markers are briefly blocked, the filter coasts on the sensor for a short, fixed time, then flags loss of tracking and stops motion.
+
+Output in MRI space
+
+- The registration transform carries the fused pose into MRI space.
+- The surgeon sees the probe tip against the target in the MRI.
+- Each output carries a confidence value, the number of cameras used, and the estimated error, so a weak frame is never shown as a good one.
+
+Robot, frame and safety
+
+The head frame does all the aiming, and a vendor-supplied motor only inserts and extracts the probe along the aimed line. The cameras verify, and the surgeon stays in control.
+
+Division of roles
+
+- The head frame sets the probe line through its Cartesian axes and arc angles, so the planned target sits at the arc center.
+- The vendor motor moves the probe in and out along that line and does nothing else. The vendor system is treated as a black box with its own commands, limits and stop signal.
+- The cameras measure the probe pose and check that the frame settings put the probe on the planned line. They also track insertion depth.
+- Frame adjustment is done by hand by the surgeon. The software guides the surgeon by saying which dial to turn and in which direction, until the error is under tolerance.
+- Once the error is under tolerance, the alignment is locked in as aligned, and only then is the insertion motor enabled.
+
+Future motorized frame
+
+- Frame adjustment is written as an interface. Today the surgeon fulfills each adjustment request. A later version with micrometer drives on the frame fulfills the same request, with no change to the rest of the system.
+
+Dead man’s switch
+
+- A green switch must be held by the surgeon at all times for any motor to move.
+- Releasing the switch stops motion immediately.
+- This is a hardware interlock in the motor power path, independent of the software, so a software fault cannot move the motor.
+- An emergency stop that also works independently of the software is required.
+
+Motion limits and automatic stops
+
+- Hard depth limit on insertion, set from the MRI plan.
+- Speed limit on insertion and extraction.
+- Stop if the cameras see the probe leave the planned line beyond tolerance.
+- Stop if tracking confidence drops or tracking is lost.
+- Stop if the table monitor detects that the table or frame has moved.
+- After any stop, nothing resumes until the surgeon sees the cause and confirms.
+
+Open questions: robot and frame
+
+- Vendor interface: commands, limits and stop signals.
+- Frame model, and the exact tolerance allowed on line alignment.
+
+Open questions: project
+
+- Camera model and budget per camera.
+- Vendor motor interface: commands, limits and stop signals.
+- Which inertial sensor and laser distance sensor, and how they connect to the probe.
+- Python 3 and current OpenCV as the software base.
+- Head frame model, and the tolerance allowed on line alignment.
+- Prototype details for the probe and mount, still to be defined.
+
+Ultrasound-based anatomical position correction
+
+Objective
+
+Investigate repeatable ultrasound acquisition and MRI-to-ultrasound registration to estimate changes in internal anatomical position relative to the fixed skull reference. The skull/head-frame coordinate system remains the external reference; the internal anatomy may deform or shift relative to it.
+
+Design approach
+
+- Maintain the original MRI-derived anatomical model as the baseline reference.
+- Acquire ultrasound data with a known spatial relationship to the shared camera coordinate frame.
+- Reconstruct or import spatially calibrated ultrasound images or volumes.
+- Identify corresponding observable anatomical or phantom features in the baseline model and ultrasound data.
+- Estimate whether observed changes are best represented by rigid displacement or non-rigid deformation. Do not assume the brain or phantom moves as one rigid body.
+- Store an updated anatomical representation as a derived model. Preserve the original MRI and raw ultrasound data unchanged.
+- Report matching quality, spatial coverage, residuals and uncertainty. Ambiguous or poorly supported matches must be flagged rather than forced.
+- Keep external skull/head-frame movement separate from internal anatomical deformation.
+
+Repeatable acquisition
+
+- Define a documented acquisition protocol and coordinate reference.
+- Record probe pose, image or volume timestamps, acquisition settings and calibration versions.
+- Use identifiable phantom landmarks and repeat scans to measure acquisition repeatability.
+- Detect incomplete coverage, poor image quality and missing spatial tracking.
+- Initially investigate 3D ultrasound. Keep the data interface compatible with tracked 2D ultrasound and reconstructed volumes.
+
+Validation
+
+- Use deformable phantoms with independently measurable internal landmarks and known imposed displacements.
+- Compare estimated displacement and deformation against independent ground truth across repeated acquisitions.
+- Report uncertainty separately for ultrasound feature localization, spatial calibration and MRI-to-ultrasound registration.
+- This subsystem is for phantom and model research only; it does not establish clinical accuracy or authorize human use.
+
+Ultrasound probe markers and spatial calibration
+
+Objective
+
+Track the ultrasound probe optically so each acquired image or volume can be placed in the shared coordinate frame. Optical markers determine probe pose; ultrasound data supplies the internal image information. A calibrated transform connects the two.
+
+Marker assembly
+
+- Attach a rigid, asymmetric optical marker cluster to the ultrasound probe or its holder.
+- Use a known geometric arrangement that allows the camera system to identify the cluster and estimate its six-degree-of-freedom pose.
+- Place markers on multiple outward-facing surfaces to improve visibility from different cameras.
+- Keep the assembly clear of the acoustic aperture and avoid obstructing the probe's usable imaging surface, controls, cable or operator grip.
+- Use a repeatable, preferably keyed, mechanical mounting interface. Record probe and holder identity.
+- Assign each marker assembly a unique device ID. Store marker geometry, dimensions and calibration version in configuration.
+- Marker size, spacing and material are selected through phantom testing for visibility, camera resolution and mechanical stability.
+- Do not assume the optical marker center is the acoustic image origin.
+
+Ultrasound-to-marker calibration
+
+- Calibrate the ultrasound image coordinate system relative to the optical marker coordinate system.
+- For a 2D probe, characterize the image plane, image origin, pixel spacing and orientation.
+- For a 3D probe, characterize the volume coordinate system and voxel spacing.
+- Use a suitable calibration phantom with independently known geometric features to estimate and validate the transform.
+- Record the calibration method, residual error, date, probe and holder identifiers, and software/calibration versions.
+- Recheck calibration after removal, remounting, repair or suspected movement of the marker assembly.
+- Treat calibration as invalid if the assembly is loose, damaged or fails a repeatability check.
+
+Mapping ultrasound into the shared frame
+
+- Associate each acquired frame or volume with its timestamp, measured marker pose, camera observations and applicable calibration version.
+- Transform image points or volume coordinates through the calibrated ultrasound-to-marker transform and measured marker pose into the shared camera coordinate frame.
+- Use the MRI-to-camera registration to compare the ultrasound data with the baseline MRI model.
+- Preserve raw ultrasound data and original coordinates. Store registered or corrected representations as derived datasets linked to their source measurements.
+- Flag or reject data when marker tracking is unavailable, stale, geometrically weak or inconsistent across cameras. Never silently substitute an estimated pose without recording its uncertainty.
+
+Expected-data matching and validation
+
+- Define expected phantom landmarks or structures in the baseline model and identify corresponding observable features in ultrasound.
+- Evaluate candidate correspondences using spatial location, image characteristics and geometric consistency. Do not assume every bright ultrasound feature is a valid anatomical match.
+- Report the number and distribution of matched features, residuals, spatial coverage and uncertainty.
+- Validate the complete chain using a phantom with independently measurable internal landmarks and known imposed displacement.
+- Report optical tracking error, ultrasound image localization error and MRI-to-ultrasound registration error separately.
+
+Robotic ultrasound acquisition subsystem
+
+Objective
+
+Investigate robotic positioning of the ultrasound probe to create repeatable, spatially registered ultrasound acquisitions. The robotic acquisition subsystem is separate from the existing probe-positioning mechanism and must not alter the responsibilities or safety controls of that system.
+
+Mechanical and tracking architecture
+
+- Support either a multi-axis robotic arm or an XYZ gantry through a common motion-device interface. Select the mechanism after phantom workspace and repeatability testing.
+- Mount the ultrasound probe using a rigid, repeatable holder carrying the optical marker assembly described above.
+- Ensure the marker assembly remains visible to the camera rig over the intended phantom scan workspace.
+- Include suitable mechanical accommodation and measurement of probe-to-phantom contact conditions for repeatable phantom experiments.
+- The robot's commanded pose is not treated as the actual probe pose. Optical tracking independently measures actual pose and is used to evaluate trajectory deviation.
+
+Acquisition and control functions
+
+- Support predefined, repeatable scan trajectories and documented start/end conditions.
+- Record commanded and optically measured probe trajectories, orientation, timestamps and ultrasound acquisition data.
+- Monitor tracking availability, scan completion and image/volume quality.
+- Detect incomplete coverage, missing frames, excessive trajectory deviation and invalid calibration.
+- Provide manual override and an independent emergency stop appropriate to the research robot.
+- On tracking or acquisition faults, terminate the research scan in a defined safe state; do not silently continue with unverified pose data.
+- Keep scan planning, robot control, optical tracking and ultrasound acquisition as separate software interfaces.
+
+Data integration
+
+- Associate each ultrasound frame or volume with the measured probe pose at the corresponding acquisition time.
+- Reconstruct the acquired data in the shared coordinate frame using the validated ultrasound-to-marker calibration.
+- Compare repeated scans for spatial consistency and coverage.
+- Preserve raw ultrasound data, commanded trajectory, measured trajectory and calibration provenance for replay and analysis.
+- Provide a replay mode so recorded acquisitions can be processed again without repeating the physical scan.
+
+Initial validation
+
+- Use phantoms with known internal landmarks and independently measurable geometry.
+- Compare repeated robotic scans against independent ground-truth measurements.
+- Evaluate repeatability after probe removal and remounting, and under controlled changes in phantom position or shape.
+- Compare commanded robot pose with independently measured optical probe pose.
+- Quantify spatial calibration, scan repeatability, coverage and image-registration uncertainty separately.
+
+Design boundary
+
+All ultrasound and robotic scanning development remains restricted to phantoms and models. These design notes describe a research architecture, not a clinically validated navigation or intervention system. Any future clinical application would require independent clinical, engineering, regulatory and ethics review.
+
+Camera halo and revised optical layout
+
+Design direction
+
+- Integrate the camera array with the overhead lighting structure as one camera-support halo.
+- Preliminary halo elevation: approximately 6.5 ft (78 in) above the ground.
+- The work-surface elevation is adjustable and must be measured or registered at setup. A 36 in work-surface height is only a provisional geometry assumption, not a confirmed universal or project standard.
+- Reduce halo radius as far as practical while preserving useful camera viewing angles, workspace access, marker visibility and lighting coverage.
+- Distribute cameras around the halo and aim them inward and downward toward the phantom work volume.
+- Maintain overlapping camera coverage so markers can remain observable when one camera has an occlusion or poor viewing angle.
+- The lighting/camera structure is a common mechanical reference, but its rigidity must be verified. Vibration, thermal expansion, accidental movement and structural flex can change camera relationships.
+- Camera-to-halo geometry is calibrated independently of the table/work-surface pose. Table height or position changes must be registered rather than silently absorbed into camera calibration.
+
+Updated camera hardware direction
+
+- Current design direction is to evaluate industrial global-shutter cameras of 20 megapixels or higher with narrow or telephoto lenses, replacing the earlier approximately 5 MP planning assumption as the preferred candidate.
+- Camera resolution and lens focal length must be selected together. A 20 MP sensor alone does not establish marker pixel size, working distance or achievable pose accuracy.
+- Keep resolution, frame rate, exposure, trigger/synchronization and lens configuration configurable.
+- Calibrate each camera/lens/focus configuration and validate it at the actual halo geometry, working distances and viewing angles.
+- A six-camera arrangement is a candidate starting layout for phantom evaluation, not a fixed final requirement. The architecture continues to support up to eight cameras and camera discovery at startup.
+
+Camera halo, calibration mounts and assisted alignment
+
+Purpose and scope
+
+The camera halo is treated as a rigid camera-support assembly. Each camera must have a known, repeatable mechanical relationship to the halo reference frame. The initial implementation uses manually adjusted mounts with computer-assisted alignment. The design reserves a future path for servo-assisted adjustment.
+
+Mechanical camera mounts
+
+- Each camera uses a standardized, rigid mount attached to the halo.
+- Mounts provide repeatable locating surfaces and a defined nominal position relative to the halo reference frame.
+- Provide fine pitch and yaw adjustment for initial alignment, followed by a positive mechanical lock.
+- Include a repeatable camera attachment interface so removal and reinstallation return the camera close to its prior position.
+- Assign each camera and mount a unique identifier and associate both with the camera calibration record.
+- Reserve mechanical space and attachment features for a future motorized adjustment module, without requiring servos in the initial build.
+- Assess halo rigidity, vibration and thermal drift; the lighting structure must not be assumed to be dimensionally stable without measurement.
+
+Computer-assisted setup and alignment
+
+A calibration manager coordinates a guided setup procedure:
+
+1. Discover connected cameras and verify their IDs against the expected rig configuration.
+2. Check camera health, image quality, focus state and availability of required calibration data.
+3. Place a dimensionally known calibration target at defined reference locations in the work area.
+4. Estimate each camera's pose and assess target visibility, viewing angle, reprojection residuals and cross-camera consistency.
+5. Present camera-specific alignment guidance to the operator, including the direction of the required manual adjustment and the measured result after adjustment.
+6. Repeat measurements until the defined phantom-test acceptance criteria are met.
+7. Save a versioned calibration record and require operator review and approval before the research tracking system is considered ready.
+
+Calibration data must distinguish:
+
+- Intrinsic calibration: focal parameters, image geometry and lens distortion for each camera/lens/focus configuration.
+- Extrinsic calibration: camera position and orientation relative to the common halo coordinate frame.
+- Work-area registration: the location and orientation of the calibration target, table or other reference relative to the halo frame.
+
+A mount adjustment can invalidate extrinsic calibration even when intrinsic calibration remains valid. Changes to lens, focus, sensor or optical configuration may require intrinsic recalibration as well. The system must not silently reuse stale calibration.
+
+Future servo-assisted alignment interface
+
+The initial implementation uses manual adjustment with software guidance. The software architecture should expose a future alignment-actuator interface so motorized adjustment can be added without redesigning the calibration manager.
+
+Reserve provisions for:
+
+- Servo or precision actuator mounting points.
+- Cable routing and connector access.
+- Encoder or position-feedback interfaces.
+- Defined mechanical travel limits and hard stops.
+- A means of holding or mechanically locking the camera after adjustment.
+- Independent stop and disable provisions for the actuator subsystem.
+
+Future servo commands are requests for movement, not evidence that the camera reached the requested optical pose. After any adjustment, the camera must independently observe the calibration target and the calibration manager must verify the actual optical pose. Encoder readings may supplement this verification but must not replace it. Servo failure, unexpected movement, loss of feedback or disagreement between commanded and observed movement must invalidate the affected camera's calibration and prevent its use until rechecked.
+
+Calibration records and fault handling
+
+- Store camera ID, mount ID, lens identity, calibration version, timestamps, target identity and measured residuals.
+- Record intrinsic and extrinsic calibration separately.
+- Track per-camera reprojection error, cross-camera disagreement and estimated uncertainty.
+- If one camera is bumped, removed, replaced or fails verification, identify that camera and prevent its unverified measurements from contributing to the trusted rig solution.
+- Require an operator-initiated recalibration or approved recovery procedure after a failed check; do not automatically accept a changed camera pose.
+- Validate repeatability after camera removal and remounting, mount adjustment, halo movement, vibration exposure and thermal changes.
+
+Custom 256-marker ArUco set
+
+Initial dictionary specification
+
+- Use a custom OpenCV ArUco dictionary containing 256 unique marker IDs, numbered 0 through 255.
+- Initial dictionary payload: 6 x 6 bits, with a one-cell black border.
+- Initial nominal outer marker size: 20 mm.
+- A 10 mm marker may be evaluated for closer-range locations, but is not assumed to provide the same detection reliability at the maximum working distance.
+- The generated prototype dictionary uses a fixed generation seed of 20261223.
+- The generated set's measured minimum rotational Hamming distance is 11; the corresponding theoretical correction capacity is five bit errors under the minimum-distance bound. This is a codebook property, not a guarantee of detection or pose accuracy.
+- Keep the dictionary file, generation parameters, marker images and ID-to-object registry under version control. Do not regenerate the dictionary casually, because changing the codebook would change marker identities.
+
+Physical marker and registry requirements
+
+- Print markers at verified actual size, using flat, matte, high-contrast material.
+- Measure the physical outer marker square and store the measured dimension used for pose estimation.
+- Maintain an ID registry describing each marker's physical location, role, mounting surface and associated reference object.
+- Use rigid, repeatable mounting where markers serve as coordinate references.
+- Avoid assigning the same ID to two simultaneously visible physical markers unless the software explicitly supports and disambiguates that arrangement.
+- Preserve marker identity and dictionary version in calibration and tracking logs.
+
+Optical validation
+
+- Determine marker image width in pixels at each actual camera distance and viewing angle. Do not infer working range from sensor megapixel count alone.
+- Test detection rate, false identification, pose variation and corner localization under expected lighting, exposure, motion blur, partial occlusion and perspective.
+- Validate at representative halo-to-work-area distances, including the longest intended path.
+- Separate successful marker identification from accurate six-degree-of-freedom pose estimation.
+- Validate camera intrinsics and marker physical dimensions before evaluating metric pose error.
+- Use independent measured phantom geometry as ground truth. Report detection rate and pose error separately.
+- The 20 mm / 6 x 6 set is a first research prototype, not a validated guarantee of reliable operation at 10 ft or submillimeter accuracy.
+
+Implementation boundary
+
+All camera-halo, marker, calibration-mount and future servo-alignment development remains restricted to phantoms and models. Acceptance limits must be established experimentally using measured targets and independent ground truth. These design notes describe a research architecture, not a clinically validated navigation or intervention system. Any future clinical application would require independent clinical, engineering, regulatory and ethics review.
+
