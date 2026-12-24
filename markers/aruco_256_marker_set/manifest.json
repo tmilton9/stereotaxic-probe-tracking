@@ -1,0 +1,30 @@
+{
+  "set_name": "ArUco 256 Custom Marker Set",
+  "marker_ids": {
+    "first": 0,
+    "last": 255,
+    "count": 256
+  },
+  "dictionary": {
+    "family": "custom OpenCV ArUco",
+    "marker_grid_bits": "6x6",
+    "border_bits": 1,
+    "random_seed": 20261223,
+    "opencv_version_used_for_generation": "4.13.0",
+    "minimum_hamming_distance_including_rotations": 11,
+    "closest_pair_ids": [
+      8,
+      114
+    ],
+    "theoretical_max_correctable_bit_errors": 5,
+    "dictionary_max_correction_bits_written": 5
+  },
+  "physical_print_specification": {
+    "nominal_marker_outer_size_mm": 20.0,
+    "module_count_including_border": 8,
+    "nominal_module_pitch_mm": 2.5,
+    "print_scale": "100%; disable fit-to-page / shrink-to-fit",
+    "recommended_material": "matte, flat, high-contrast print"
+  },
+  "validation_caveat": "Not validated for 10 ft detection or submillimeter pose accuracy."
+}
