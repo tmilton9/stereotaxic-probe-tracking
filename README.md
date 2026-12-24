@@ -5,8 +5,9 @@ Camera-guided probe tracking research, for **phantoms and models only**. Design:
 
 ## Status
 
-Roadmap step 1, multi-camera calibration, runs **in simulation only**. No real camera driver
-yet. The startup checks, table monitoring, registration and tracking are not built.
+Roadmap steps 1 (multi-camera calibration) and 2 (startup check, table monitoring) run
+**in simulation only**. No real camera driver
+yet. Registration and probe tracking are not built.
 
 ## Run
 
@@ -23,6 +24,9 @@ yet. The startup checks, table monitoring, registration and tracking are not bui
 | `probetrack/intrinsics.py` | Lens calibration per serial number |
 | `probetrack/extrinsics.py` | Joint solve of all cameras, per-camera errors |
 | `probetrack/simulate.py` | Rendered test images with known truth |
+| `probetrack/table.py` | Table pose from all cameras |
+| `probetrack/startup.py` | Startup gate: moved camera or target, missing views |
+| `probetrack/monitor.py` | Freeze on table movement, surgeon decision, event log |
 | `probetrack/demo.py` | End-to-end simulated run |
 
 ## Assumptions to replace
