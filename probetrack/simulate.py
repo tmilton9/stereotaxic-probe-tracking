@@ -53,7 +53,7 @@ class SimCamera:
         return np.clip(image, 0, 255).astype(np.uint8)
 
     def _draw(self, image, target, T):
-        """Ray cast each pixel near the target onto its plane (3x3 supersampled)."""
+        """Ray cast each pixel near the target onto its plane (2x2 supersampled)."""
         tex, low, high = texture(target, self._dictionary)
         outline = np.array([[low[0], low[1], 0], [high[0], low[1], 0],
                             [high[0], high[1], 0], [low[0], high[1], 0]])
@@ -68,7 +68,7 @@ class SimCamera:
         u1, v1 = np.clip(np.ceil(px.max(0)) + 4, 0, [w, h]).astype(int)
         if u1 - u0 < 2 or v1 - v0 < 2:
             return
-        n = 3
+        n = 2
         u = u0 + (np.arange((u1 - u0) * n) + 0.5) / n - 0.5
         v = v0 + (np.arange((v1 - v0) * n) + 0.5) / n - 0.5
         grid = np.stack(np.meshgrid(u, v), -1).reshape(-1, 1, 2)

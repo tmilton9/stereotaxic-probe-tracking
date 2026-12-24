@@ -12,7 +12,7 @@ yet. The startup checks, table monitoring, registration and tracking are not bui
 
     pip install -r requirements.txt
     python -m pytest
-    python -m probetrack.demo     # six simulated cameras, about 3 minutes
+    python -m probetrack.demo     # six simulated cameras, several minutes
 
 ## Layout
 
@@ -27,7 +27,10 @@ yet. The startup checks, table monitoring, registration and tracking are not bui
 
 ## Assumptions to replace
 
-- 5 MP cameras, 16 mm lenses, halo 1067 mm above the table origin, 600 mm radius.
+- Camera: Basler a2A4504-18umBAS (20 MP, 2.74 um pixels, USB3) with a 25 mm C-mount lens such
+  as the Kowa LM25FC24M. Not yet bought or tested.
+- Halo 1067 mm above the table origin, 600 mm radius (about 1.22 m to the work area).
+- Depth of field at f/8 is roughly 0.2 m. The simulation does not model defocus.
 - Seven table targets (2x2 markers, 20 mm), three table placements at different heights.
 - The solve works from one placement; three are used in the demo for better geometry.
 - The shared frame is the origin target during the first capture.

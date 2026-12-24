@@ -10,8 +10,11 @@ from .geometry import apply, rotation_deg, transform
 from .simulate import SimCamera, look_at, table_pose
 from .targets import Detector, Target
 
-SIZE = (2448, 2048)               # 5 MP
-FOCAL_PX = 16.0 / 0.00345         # 16 mm lens, 3.45 um pixels
+# Basler a2A4504-18umBAS (Sony IMX541, mono global shutter) with a 25 mm C-mount lens.
+SIZE = (4504, 4504)
+PIXEL_MM = 0.00274
+LENS_MM = 25.0
+FOCAL_PX = LENS_MM / PIXEL_MM
 HEIGHT_MM, RADIUS_MM = 1067.0, 600.0  # 78 in halo above a 36 in table
 
 TARGETS = [Target(f"T{i}", first_id=4 * i) for i in range(7)]
@@ -21,7 +24,7 @@ LAYOUT = {"T0": table_pose()} | {
     for i, a in enumerate(np.linspace(0, 2 * np.pi, 6, endpoint=False))}
 # Table placements: the second and third add height and position variety.
 CAPTURES = [table_pose(), table_pose(25, -20, 60, 8), table_pose(-30, 15, 120, -11)]
-INTRINSIC_TARGET = Target("board", first_id=100, columns=7, rows=6)
+INTRINSIC_TARGET = Target("board", first_id=100, columns=9, rows=8)
 
 
 def make_cameras(count=6):
@@ -29,8 +32,8 @@ def make_cameras(count=6):
     cameras = []
     for i in range(count):
         a = 2 * np.pi * i / count + 0.2
-        matrix = np.array([[FOCAL_PX * (1 + rng.uniform(-.01, .01)), 0, 1224 + rng.uniform(-30, 30)],
-                           [0, 0, 1024 + rng.uniform(-30, 30)], [0, 0, 1]])
+        matrix = np.array([[FOCAL_PX * (1 + rng.uniform(-.01, .01)), 0, SIZE[0] / 2 + rng.uniform(-40, 40)],
+                           [0, 0, SIZE[1] / 2 + rng.uniform(-40, 40)], [0, 0, 1]])
         matrix[1, 1] = matrix[0, 0]
         distortion = [rng.uniform(-.08, -.04), rng.uniform(0, .05), 0.0005, -0.0003, 0]
         pose = look_at([RADIUS_MM * np.cos(a), RADIUS_MM * np.sin(a), HEIGHT_MM], [0, 0, 60])
@@ -44,8 +47,9 @@ def intrinsic_views(camera, detector, count=18):
     views = []
     for i in range(count):
         col, row = i % 3 - 1, (i // 3) % 3 - 1
-        depth = rng.uniform(800, 1100)
-        position = [col * 0.17 * depth, row * 0.13 * depth, depth]
+        depth = rng.uniform(1100, 1350)  # near the focus distance
+        step = 0.3 * SIZE[0] / FOCAL_PX * depth
+        position = [col * step, row * step, depth]
         tilt = rng.uniform(-0.6, 0.6, 2)
         T_camera_board = transform([np.pi, 0, 0], [0, 0, 0])
         T_camera_board = transform([tilt[0], tilt[1], rng.uniform(-.5, .5)], position) @ T_camera_board
